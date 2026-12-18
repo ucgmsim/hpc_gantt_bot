@@ -71,7 +71,7 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 - The function's shape, timeouts and error wording, following `rclone_upload` and its tests (a fake in place of the network).
 - Tests: the three Slack calls in order, each failure path, the missing-secret check, and the new option.
 - The README: the Slack app's manifest and setup steps, the new secrets, the new option, and the rewritten "share link and Slack workflow" section.
-- The message's link uses Slack's `<url|text>` form. The laptop trial checks that it renders, and that `files:write` alone is enough to share the file in the channel. Slack's docs list only that permission for both upload calls; if Slack answers `missing_scope`, add `chat:write` to the manifest and reinstall the app.
+- The message's link uses Slack's `<url|text>` form. The laptop trial checks that it renders, and that `files:write` alone is enough to share the file in the channel. Slack's docs list only that permission for both upload calls; if Slack answers `missing_scope`, add `chat:write` to the manifest and reinstall the app. **Trial done 2026-12-19:** the user posted to a private test channel from the laptop and reported that it all worked, so `files:write` was enough.
 
 ## Open
 

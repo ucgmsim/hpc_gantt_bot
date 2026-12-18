@@ -543,8 +543,8 @@ git commit -m "feat: post the chart to Slack from the weekly run, at 9am NZ time
 
 These steps need the user: they touch Slack, secrets and `main`. Claude never sees the token.
 
-- [ ] **1. The Slack app (user).** Create and install it from the manifest in Task 3, and copy the bot token. This can be done at any time, even before Task 1.
-- [ ] **2. Laptop trial (user, once Task 2 is committed).** Make a private test channel, invite the app, and run the two "Try it on your laptop" commands from the repo, on this branch. Expected: `Posted the chart to Slack`, and in the channel the chart shows as a picture under the message, whose link opens the sheet.
+- [x] **1. The Slack app (user).** Create and install it from the manifest in Task 3, and copy the bot token. This can be done at any time, even before Task 1.
+- [x] **2. Laptop trial (user, once Task 2 is committed).** *Done 2026-12-19: it all worked.* Make a private test channel, invite the app, and run the two "Try it on your laptop" commands from the repo, on this branch. Expected: `Posted the chart to Slack`, and in the channel the chart shows as a picture under the message, whose link opens the sheet.
   - If it fails with `missing_scope`: add `chat:write` to the manifest (in the app's settings and in the README), reinstall the app, and try again.
   - If the link shows as raw text: tell Claude, who changes `slack_comment` and its test.
 - [ ] **3. Pull request (Claude, with the user's go-ahead to push).** Push `feat/slack-chart-post`, open the PR, and see the shared CI pass.
