@@ -1,6 +1,6 @@
 # Posting the chart to Slack: design
 
-2026-12-18 · Draft, awaiting the user's approval. This adds to the [chart design of 2026-10-20](2026-10-20-hpc-usage-gantt-design.md) and replaces its non-goal "no Slack integration in the code".
+2026-12-18 · Approved by the user. This adds to the [chart design of 2026-10-20](2026-10-20-hpc-usage-gantt-design.md) and replaces its non-goal "no Slack integration in the code".
 
 **Tags:**
 - *(decided)*: the user decided it.
@@ -76,4 +76,4 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 ## Open
 
 - **The Dropbox share link.** Slack no longer needs it. Whether to keep it for people who bookmark it or remove it in Dropbox is the user's choice.
-- **The Dropbox token** is a separate change with no code in it. The new token is the refresh token of an rclone `dropbox` remote on another machine *(the user, 2026-12-18)*. The user sets the `DROPBOX_REFRESH_TOKEN` secret themselves, so the token is never written to a file or shown to Claude, and a manual run then checks it.
+- **The Dropbox token** is a separate change with no code in it. The new token is the refresh token of an rclone `dropbox` remote on another machine *(the user, 2026-12-18)*. The user sets the `DROPBOX_REFRESH_TOKEN` secret themselves, so the token is never written to a file or shown to Claude, and a manual run then checks it. **Done 2026-12-18:** the manual run succeeded and the chart in the team Dropbox carried that run's time.
