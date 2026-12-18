@@ -1,12 +1,16 @@
 # HPC usage Gantt chart
 
-Draws the team's **HPC usage plan** (a Google Sheet) as a Gantt chart and uploads it to Dropbox. Each upload replaces the previous chart.
+Draws the team's **HPC usage plan** (a Google Sheet) as a Gantt chart, uploads it to Dropbox and posts it to the team's Slack channel. Each upload replaces the previous chart in Dropbox.
 - **Layout:** one lane per HPC, and one bar per run, labelled "Person · description".
 - **Colours:** blue bars are underway or upcoming; grey bars have finished.
 - **Span:** from two weeks back to about three months ahead.
 - **Problems:** any rows in the sheet it couldn't draw are listed under the chart.
 
-It runs once a week on GitHub Actions (see [How it runs](#how-it-runs)) and uploads to `dropbox:/QuakeCoRE/hpc_usage_gantt.png`. Every Monday, a workflow set up in Slack itself posts the file's share link, and Slack shows the chart in the message. The design is in [docs/superpowers/specs/2026-10-20-hpc-usage-gantt-design.md](docs/superpowers/specs/2026-10-20-hpc-usage-gantt-design.md).
+It runs once a week on GitHub Actions (see [How it runs](#how-it-runs)). Each run uploads the chart to `dropbox:/QuakeCoRE/hpc_usage_gantt.png` and posts it in Slack as a picture (see [The Slack post](#the-slack-post)).
+
+There are two design documents:
+- the chart: [docs/superpowers/specs/2026-10-20-hpc-usage-gantt-design.md](docs/superpowers/specs/2026-10-20-hpc-usage-gantt-design.md);
+- the Slack post: [docs/superpowers/specs/2026-12-18-slack-chart-post-design.md](docs/superpowers/specs/2026-12-18-slack-chart-post-design.md).
 
 ## The sheet
 
@@ -36,6 +40,16 @@ Try an upload to your own Dropbox folder. This needs an rclone remote called `dr
 SHEET_ID=<id> uv run hpc_gantt.py --upload-to dropbox:/QuakeCoRE/<you>/hpc_usage_gantt_test.png
 ```
 
+Try a Slack post in a test channel that the Slack app has been invited to (see [The Slack app](#the-slack-app)). The first command waits for you to paste the app's bot token and press Enter. It shows nothing, which keeps the token out of your shell history:
+
+```bash
+read -s SLACK_BOT_TOKEN && export SLACK_BOT_TOKEN
+```
+
+```bash
+SHEET_ID=<id> SLACK_CHANNEL_ID=<the test channel's ID> uv run hpc_gantt.py --no-upload --post-to-slack
+```
+
 `--pretend-today-is YYYY-MM-DD` draws the chart as if it were another day.
 
 ## Tests
@@ -46,26 +60,61 @@ uv run pytest
 
 Pull requests and pushes to `main` also run the team's shared checks from [ucgmsim/meta-ci-action](https://github.com/ucgmsim/meta-ci-action): ruff, deptry, npdlint (numpydoc docstrings), pytest and ty.
 
-## The share link and the Slack workflow
+## The Slack post
 
-After the first upload, create a share link, which lets anyone with the link view the chart:
+Every scheduled run posts the chart in the team's channel as an uploaded file, so Slack shows it as a picture. The file is titled "HPC usage plan" and sits under one line of text:
 
-```bash
-rclone link dropbox:/QuakeCoRE/hpc_usage_gantt.png
-```
+> HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning sheet.
 
-The link ends in `dl=0`, which opens Dropbox's page for the file. Change it to `dl=1`, which points at the PNG itself, so that Slack shows the chart in the message instead of only the link.
+"The planning sheet" links to the sheet. The post comes from a small Slack app, "HPC Gantt Bot", whose only permission is to upload files.
 
-The Slack post comes from a workflow made in Slack's Workflow Builder. It runs on a schedule, every Monday at 9am, and its only step sends a message with that link to the channel. Each upload replaces the file in place, so the link always shows the latest chart.
+The chart is also at `dropbox:/QuakeCoRE/hpc_usage_gantt.png`, which each run replaces in place. `rclone link dropbox:/QuakeCoRE/hpc_usage_gantt.png` makes a share link that lets anyone with the link view it.
+
+### The Slack app
+
+This was done once. Repeat it to rebuild the app; it needs permission to install apps in the Slack workspace.
+
+1. At <https://api.slack.com/apps>, choose "Create New App", then "From a manifest". Pick the workspace and paste:
+
+   ```yaml
+   display_information:
+     name: HPC Gantt Bot
+     description: Posts the weekly HPC usage chart
+   features:
+     bot_user:
+       display_name: HPC Gantt Bot
+   oauth_config:
+     scopes:
+       bot:
+         - files:write
+   ```
+
+   Leave everything else off, including incoming webhooks and token rotation. A rotating token would expire within a day.
+2. Click "Install to Workspace". The bot token is then on the "OAuth & Permissions" page, as "Bot User OAuth Token". It starts with `xoxb-`.
+3. In the channel, run `/invite @HPC Gantt Bot`.
+4. Find the channel's ID at the bottom of the channel's details, on the "About" tab. It starts with `C`.
+5. Set the two secrets. Each command prompts for its value and hides it:
+
+   ```bash
+   gh secret set SLACK_BOT_TOKEN --env dropbox --repo ucgmsim/hpc_gantt_bot
+   ```
+
+   ```bash
+   gh secret set SLACK_CHANNEL_ID --env dropbox --repo ucgmsim/hpc_gantt_bot
+   ```
 
 ## How it runs
 
-A GitHub Actions workflow, [`.github/workflows/update-chart.yml`](.github/workflows/update-chart.yml), runs the script once a week, early on Monday morning NZ time. It can also be run by hand.
+A GitHub Actions workflow, [`.github/workflows/update-chart.yml`](.github/workflows/update-chart.yml), runs the script once a week, on Mondays at about 9am. The schedule is set in NZ time, so it stays at 9am through daylight saving. It can also be run by hand.
 
-- **Secrets:** both live in the repo's `dropbox` environment, which only `main` can use.
+- **What a run does:** it draws the chart, uploads it to Dropbox and posts it to Slack. The upload and the post are tried independently, and the run fails if either does.
+- **Runs started by hand** post to Slack only if "Post the chart to Slack as well" is ticked. Otherwise they only refresh the chart in Dropbox.
+- **Secrets:** all four live in the repo's `dropbox` environment, which only `main` can use.
   - `SHEET_ID` is the ID from the sheet's URL. It's a secret so that the sheet's link stays private.
   - `DROPBOX_REFRESH_TOKEN` is the refresh token of an rclone `dropbox` remote. It gives full access to everything in that Dropbox account.
-- **Public log:** this repo is public, and so is the log of every run. That's why the script logs only how many problems it found in the sheet (the chart lists them) and only the type of a download error, and drops matplotlib's warnings about characters the font lacks.
+  - `SLACK_BOT_TOKEN` is the Slack app's bot token. It can upload files as the app and nothing else.
+  - `SLACK_CHANNEL_ID` is the ID of the channel the chart is posted in.
+- **Public log:** this repo is public, and so is the log of every run. That's why the script logs only how many problems it found in the sheet (the chart lists them), only the type of a download error, and only the step and a short reason when a Slack post fails. It also drops matplotlib's warnings about characters the font lacks.
 - **Keep-alive:** GitHub switches off a public repo's schedules after 60 days without a commit, so each scheduled run also switches the workflow back on.
 
 ## Setting it up on GitHub
@@ -83,13 +132,19 @@ gh api -X POST repos/$REPO/environments/dropbox/deployment-branch-policies -f na
 gh secret set SHEET_ID --env dropbox --repo $REPO
 ```
 
-Then set `DROPBOX_REFRESH_TOKEN` as described under "Replace the Dropbox token" below.
+Then set `DROPBOX_REFRESH_TOKEN` as described under "Replace the Dropbox token" below, and the two Slack secrets as described under [The Slack app](#the-slack-app).
 
 ## Operating
 
-- **Refresh the chart now:** on GitHub, go to Actions → "Update the HPC usage chart" → "Run workflow". Or run `gh workflow run update-chart.yml --repo ucgmsim/hpc_gantt_bot`. Either way needs write access to the repo.
+- **Refresh the chart now:** on GitHub, go to Actions → "Update the HPC usage chart" → "Run workflow". Or run `gh workflow run update-chart.yml --repo ucgmsim/hpc_gantt_bot`. Either way needs write access to the repo, and posts nothing to Slack.
+- **Post the chart to Slack now:** tick "Post the chart to Slack as well" before clicking "Run workflow", or add `-f post_to_slack=true` to the command.
 - **Runs and their logs:** the Actions tab, or `gh run list --workflow update-chart.yml --repo ucgmsim/hpc_gantt_bot`.
-- **When a run fails:** GitHub emails whoever last edited the `cron` line.
+- **When a run fails:** GitHub emails whoever last edited the `cron` line. If the failed run was a scheduled one whose Slack post went out, don't use "Re-run jobs": it repeats the whole run and posts a second time. Use "Run workflow" with the box unticked instead.
+- **Slack errors in the log** end with one of Slack's error codes:
+  - `not_in_channel`: invite the app to the channel (step 3 of [The Slack app](#the-slack-app)).
+  - `channel_not_found`: check `SLACK_CHANNEL_ID`.
+  - `invalid_auth` or `token_revoked`: replace `SLACK_BOT_TOKEN` (steps 2 and 5).
+  - `missing_scope`: add the missing permission to the app's manifest and reinstall the app.
 - **Replace the Dropbox token** (for example, after it was revoked): on a machine with an rclone `dropbox` remote, run `rclone config reconnect dropbox:` first if that remote's token was revoked too; it opens a browser to sign in again. Then run this, which never shows the token and stops if the remote has no refresh token:
 
   ```bash
@@ -97,4 +152,5 @@ Then set `DROPBOX_REFRESH_TOKEN` as described under "Replace the Dropbox token" 
     printf %s "$token" | gh secret set DROPBOX_REFRESH_TOKEN --env dropbox --repo ucgmsim/hpc_gantt_bot; unset token
   ```
 - **Point it at another sheet:** `gh secret set SHEET_ID --env dropbox --repo ucgmsim/hpc_gantt_bot`. It prompts for the ID.
+- **Post in another channel:** invite the app to it, then run `gh secret set SLACK_CHANNEL_ID --env dropbox --repo ucgmsim/hpc_gantt_bot`. It prompts for the channel's ID.
 - **Changing dependencies:** `uv add <package>` or `uv remove <package>`, then commit `pyproject.toml` and `uv.lock`.
