@@ -1,4 +1,4 @@
-"""Draw the team's HPC usage plan as a Gantt chart and upload it to Dropbox."""
+"""Draw the team's HPC usage plan as a Gantt chart, upload it to Dropbox and post it to Slack."""
 
 import contextlib
 import io
@@ -1120,8 +1120,11 @@ def update_chart(
     now: datetime,
     upload_to: str | None,
     output: Path | None,
+    slack: SlackTarget | None = None,
 ) -> int:
-    """Download the sheet, draw the chart and, unless ``upload_to`` is None, upload it.
+    """Download the sheet and draw the chart, then upload it to Dropbox and post it to Slack, as asked.
+
+    Dropbox and Slack are tried independently: if one fails, the other still happens.
 
     Parameters
     ----------
@@ -1132,14 +1135,16 @@ def update_chart(
     now : datetime
         When the chart is made, shown in the subtitle.
     upload_to : str or None
-        The rclone path to upload to, or None to only draw the chart.
+        The rclone path to upload to, or None to skip the upload.
     output : Path or None
         Where to write the PNG. None means ``hpc_usage_gantt.png`` when only drawing, otherwise a temporary file.
+    slack : SlackTarget or None, optional
+        Where in Slack to post the chart, or None to skip the post.
 
     Returns
     -------
     int
-        The exit code: 0 on success, 1 if the sheet couldn't be read or the upload failed.
+        The exit code: 0 on success, 1 if the sheet couldn't be read, or the upload or the post failed.
     """
     try:
         tabs = read_workbook(download_workbook(sheet_id))
@@ -1155,42 +1160,60 @@ def update_chart(
             file=sys.stderr,
         )
     layout = layout_chart(schedule, today)
-    if upload_to is None:
+    if upload_to is None and slack is None:
         path = output or DEFAULT_OUTPUT
         draw_chart(layout, now, path)
         print(f"Wrote {path}")
         return 0
+    failed = False
     with tempfile.TemporaryDirectory() as scratch:
         path = output or Path(scratch) / DEFAULT_OUTPUT.name
         draw_chart(layout, now, path)
-        try:
-            rclone_upload(path, upload_to)
-        except UploadError as error:
-            print(error, file=sys.stderr)
-            return 1
-    print(f"Uploaded to {upload_to}")
-    return 0
+        if upload_to is not None:
+            try:
+                rclone_upload(path, upload_to)
+            except UploadError as error:
+                print(error, file=sys.stderr)
+                failed = True
+            else:
+                print(f"Uploaded to {upload_to}")
+        if slack is not None:
+            try:
+                slack_post(path, slack, slack_comment(sheet_id, now))
+            except SlackError as error:
+                print(error, file=sys.stderr)
+                failed = True
+            else:
+                print("Posted the chart to Slack")
+    return 1 if failed else 0
 
 
-app = App(help="Draw the HPC usage plan as a Gantt chart and upload it to Dropbox.")
+app = App(
+    help="Draw the HPC usage plan as a Gantt chart, upload it to Dropbox and post it to Slack."
+)
 
 
 @app.default
 def main(
     *,
     upload: bool = True,
+    post_to_slack: bool = False,
     output: Path | None = None,
     upload_to: str = DESTINATION,
     pretend_today_is: date | None = None,
 ) -> int:
-    """Draw the chart from the sheet whose ID is in $SHEET_ID, and upload it.
+    """Draw the chart from the sheet whose ID is in $SHEET_ID, upload it to Dropbox and, if asked, post it to Slack.
 
     Parameters
     ----------
     upload : bool, default True
-        Upload the chart. With --no-upload it is only drawn, into --output.
+        Upload the chart to Dropbox. --no-upload skips that.
+    post_to_slack : bool, default False
+        Also post the chart to the Slack channel whose ID is in $SLACK_CHANNEL_ID, with the bot token in
+        $SLACK_BOT_TOKEN.
     output : Path or None, optional
-        Where to write the PNG. Default: hpc_usage_gantt.png with --no-upload, otherwise a temporary file.
+        Where to write the PNG. Default: hpc_usage_gantt.png if it is neither uploaded nor posted, otherwise a
+        temporary file.
     upload_to : str, default DESTINATION
         The rclone destination to upload to.
     pretend_today_is : date or None, optional
@@ -1205,9 +1228,22 @@ def main(
     if not sheet_id:
         print("SHEET_ID isn't set", file=sys.stderr)
         return 1
+    slack = None
+    if post_to_slack:
+        settings = []
+        for name in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID"):
+            # Stripped, because a pasted secret easily ends in a newline
+            value = os.environ.get(name, "").strip()
+            if not value:
+                print(f"{name} isn't set", file=sys.stderr)
+                return 1
+            settings.append(value)
+        slack = SlackTarget(*settings)
     now = datetime.now(NZ)
     today = pretend_today_is or now.date()
-    return update_chart(sheet_id, today, now, upload_to if upload else None, output)
+    return update_chart(
+        sheet_id, today, now, upload_to if upload else None, output, slack
+    )
 
 
 if __name__ == "__main__":

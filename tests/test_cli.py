@@ -5,7 +5,15 @@ import pytest
 from helpers import EXAMPLE_TABS, NOW, make_xlsx, png_size, with_runs
 
 import hpc_gantt
-from hpc_gantt import DESTINATION, SheetError, UploadError, update_chart
+from hpc_gantt import (
+    DESTINATION,
+    SheetError,
+    SlackError,
+    SlackTarget,
+    UploadError,
+    slack_comment,
+    update_chart,
+)
 
 
 @pytest.fixture
@@ -91,12 +99,15 @@ def test_only_the_number_of_sheet_problems_is_logged(
 
 
 def test_cli_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    # Without --post-to-slack nothing is posted, even when the Slack settings are there
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
     seen = []
     monkeypatch.setattr(
         hpc_gantt,
         "update_chart",
-        lambda sheet_id, today, now, upload_to, output: (
-            seen.append((sheet_id, today, upload_to, output)) or 0
+        lambda sheet_id, today, now, upload_to, output, slack: (
+            seen.append((sheet_id, today, upload_to, output, slack)) or 0
         ),
     )
     monkeypatch.setenv("SHEET_ID", "abc")
@@ -113,8 +124,8 @@ def test_cli_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     with pytest.raises(SystemExit) as default:
         hpc_gantt.app([])
     assert (no_upload.value.code, default.value.code) == (0, 0)
-    assert seen[0] == ("abc", date(2026, 10, 20), None, tmp_path / "c.png")
-    assert seen[1][2:] == (DESTINATION, None)
+    assert seen[0] == ("abc", date(2026, 10, 20), None, tmp_path / "c.png", None)
+    assert seen[1][2:] == (DESTINATION, None, None)
 
 
 def test_missing_sheet_id(monkeypatch: pytest.MonkeyPatch):
@@ -122,3 +133,134 @@ def test_missing_sheet_id(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(SystemExit) as exit_info:
         hpc_gantt.app(["--no-upload"])
     assert exit_info.value.code == 1
+
+
+SLACK = SlackTarget("xoxb-SECRET", "C0TEST")
+# The example sheet has one row that can't be drawn, so every run logs this first
+ONE_PROBLEM = "The sheet has 1 problem, listed at the bottom of the chart.\n"
+
+
+@pytest.fixture
+def posts(monkeypatch: pytest.MonkeyPatch):
+    """Record the target and comment of each Slack post (checking the file was a PNG)."""
+    sent = []
+
+    def fake_post(png: Path, target: SlackTarget, comment: str):
+        png_size(png)
+        sent.append((target, comment))
+
+    monkeypatch.setattr(hpc_gantt, "slack_post", fake_post)
+    return sent
+
+
+def test_chart_goes_to_dropbox_and_slack(
+    uploads: list[str], posts: list[tuple], capsys: pytest.CaptureFixture[str]
+):
+    assert update_chart("ID", NOW.date(), NOW, "dropbox:/test/x.png", None, SLACK) == 0
+    assert uploads == ["dropbox:/test/x.png"]
+    assert posts == [(SLACK, slack_comment("ID", NOW))]
+    assert (
+        capsys.readouterr().out
+        == "Uploaded to dropbox:/test/x.png\nPosted the chart to Slack\n"
+    )
+
+
+def test_slack_alone(uploads: list[str], posts: list[tuple], tmp_path: Path):
+    assert update_chart("ID", NOW.date(), NOW, None, tmp_path / "c.png", SLACK) == 0
+    assert uploads == [] and len(posts) == 1 and png_size(tmp_path / "c.png")[0] == 1680
+
+
+def test_unreadable_sheet_posts_nothing(
+    uploads: list[str], posts: list[tuple], monkeypatch: pytest.MonkeyPatch
+):
+    def broken(sheet_id: str):
+        raise SheetError("download failed with HTTP 404")
+
+    monkeypatch.setattr(hpc_gantt, "download_workbook", broken)
+    assert update_chart("ID", NOW.date(), NOW, DESTINATION, None, SLACK) == 1
+    assert uploads == [] and posts == []
+
+
+def test_dropbox_failure_still_posts_and_exits_1(
+    uploads: list[str],
+    posts: list[tuple],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    def failing(local: Path, destination: str):
+        raise UploadError("rclone failed: exit code 1")
+
+    monkeypatch.setattr(hpc_gantt, "rclone_upload", failing)
+    assert update_chart("ID", NOW.date(), NOW, DESTINATION, None, SLACK) == 1
+    assert len(posts) == 1
+    assert capsys.readouterr().err == ONE_PROBLEM + "rclone failed: exit code 1\n"
+
+
+def test_slack_failure_still_uploads_and_exits_1(
+    uploads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    def failing(png: Path, target: SlackTarget, comment: str):
+        raise SlackError(
+            "Posting to Slack failed at files.completeUploadExternal: not_in_channel"
+        )
+
+    monkeypatch.setattr(hpc_gantt, "slack_post", failing)
+    assert update_chart("ID", NOW.date(), NOW, DESTINATION, None, SLACK) == 1
+    assert uploads == [DESTINATION]
+    assert capsys.readouterr().err == (
+        ONE_PROBLEM
+        + "Posting to Slack failed at files.completeUploadExternal: not_in_channel\n"
+    )
+
+
+@pytest.fixture
+def seen(monkeypatch: pytest.MonkeyPatch):
+    """Replace update_chart, recording the Slack target of each call."""
+    targets = []
+    monkeypatch.setattr(
+        hpc_gantt,
+        "update_chart",
+        lambda sheet_id, today, now, upload_to, output, slack: (
+            targets.append(slack) or 0
+        ),
+    )
+    monkeypatch.setenv("SHEET_ID", "abc")
+    return targets
+
+
+def test_post_to_slack_reads_and_strips_its_settings(
+    seen: list, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("SLACK_BOT_TOKEN", " xoxb-1\n")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST\n")
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--post-to-slack"])
+    assert exit_info.value.code == 0 and seen == [SlackTarget("xoxb-1", "C0TEST")]
+
+
+@pytest.mark.parametrize(
+    "token, channel, missing",
+    [
+        (None, "C0TEST", "SLACK_BOT_TOKEN"),
+        (" ", "C0TEST", "SLACK_BOT_TOKEN"),
+        ("xoxb-1", "", "SLACK_CHANNEL_ID"),
+    ],
+)
+def test_post_to_slack_stops_early_without_its_settings(
+    seen: list,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    token: str | None,
+    channel: str,
+    missing: str,
+):
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    if token is not None:
+        monkeypatch.setenv("SLACK_BOT_TOKEN", token)
+    monkeypatch.setenv("SLACK_CHANNEL_ID", channel)
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--post-to-slack"])
+    assert exit_info.value.code == 1 and seen == []
+    assert capsys.readouterr().err == f"{missing} isn't set\n"
