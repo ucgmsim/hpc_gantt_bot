@@ -264,3 +264,20 @@ def test_post_to_slack_stops_early_without_its_settings(
         hpc_gantt.app(["--post-to-slack"])
     assert exit_info.value.code == 1 and seen == []
     assert capsys.readouterr().err == f"{missing} isn't set\n"
+
+
+@pytest.mark.parametrize("name", ["SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID"])
+def test_post_to_slack_stops_early_on_a_mangled_setting(
+    seen: list,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+):
+    # A curly quote picked up when pasting would crash inside http.client, putting a traceback in the public log
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
+    monkeypatch.setenv(name, "SECRET\u201d")
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--post-to-slack"])
+    assert exit_info.value.code == 1 and seen == []
+    assert capsys.readouterr().err == f"{name} has a non-ASCII character in it\n"

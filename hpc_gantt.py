@@ -1237,6 +1237,10 @@ def main(
             if not value:
                 print(f"{name} isn't set", file=sys.stderr)
                 return 1
+            if not value.isascii():
+                # Such a token can't be sent as an HTTP header: it would crash with a traceback in the public log
+                print(f"{name} has a non-ASCII character in it", file=sys.stderr)
+                return 1
             settings.append(value)
         slack = SlackTarget(*settings)
     now = datetime.now(NZ)
