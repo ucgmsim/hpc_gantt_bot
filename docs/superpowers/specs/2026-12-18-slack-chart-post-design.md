@@ -20,7 +20,7 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 
 ## Non-goals
 
-- Reminders, @mentions, idle alerts or any other Slack behaviour.
+- Reminders, idle alerts or any other Slack behaviour. *(Changed 2026-12-19: the message can tag people; see "Tagging people".)*
 - Reading anything from Slack.
 - Changing the chart, the sheet rules or the Dropbox upload. The chart still goes to `dropbox:/QuakeCoRE/hpc_usage_gantt.png`.
 
@@ -52,6 +52,16 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 > HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning sheet.
 
 "The planning sheet" links to the sheet. The link goes only into the Slack message, never into the log.
+
+**Tagging people** *(decided 2026-12-19)*: the message can end with a tag for one or more people, so that Slack notifies them of each post:
+
+> HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning sheet. cc @Alex
+
+- **Wording** *(decided)*: "cc", at the end. It's a heads-up, not a request.
+- **Who** *(Claude's call, approved)*: an optional secret, `SLACK_MENTION_IDS`, holds their Slack member IDs, separated by commas or spaces. With no secret, nobody is tagged. The repo and its log are public, so a colleague's ID goes in neither; hard-coding it or adding a column to the sheet were the alternatives.
+- **Safety** *(Claude's call, approved)*: only values shaped like member IDs are accepted. Anything else stops the run before it does anything, with a message that doesn't repeat the value. The IDs are never printed.
+- **Notifications:** Slack notifies a tagged person only if they are in the channel.
+- **Trial done 2026-12-19:** the user posted to the test channel with their own member ID, and the tag worked.
 
 **Failures** *(Claude's call)*: Dropbox and Slack are tried independently. If either fails, the other still happens, and the run fails so that GitHub emails someone.
 

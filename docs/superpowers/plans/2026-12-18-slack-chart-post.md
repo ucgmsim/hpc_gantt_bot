@@ -539,6 +539,27 @@ git commit -m "feat: post the chart to Slack from the weekly run, at 9am NZ time
 
 ---
 
+### Task 4: Tagging people *(added 2026-12-19)*
+
+**Spec:** the "Tagging people" paragraph of the design.
+
+**Files:**
+- Modify: `hpc_gantt.py`, `tests/test_slack.py`, `tests/test_cli.py`
+- Modify: `.github/workflows/update-chart.yml`, `tests/test_workflows.py`, `README.md`
+
+**Interfaces:**
+- `SlackTarget` gains `mentions: tuple[str, ...] = ()`, left out of the repr.
+- `slack_comment(sheet_id: str, updated: datetime, mentions: Sequence[str] = ()) -> str` ends with ` cc <@ID> <@ID>` when there are mentions, and is unchanged when there are none.
+- `main`, with `--post-to-slack`, reads the optional `SLACK_MENTION_IDS`: IDs separated by commas or whitespace. Each must match `[UW][A-Z0-9]+` in full. Otherwise it prints `SLACK_MENTION_IDS must hold Slack member IDs, like U012AB3CD` and returns 1 without calling `update_chart`. Unset or empty means no tags.
+- The workflow passes `SLACK_MENTION_IDS: ${{ secrets.SLACK_MENTION_IDS }}` to the chart step.
+
+- [x] **Step 1: Failing tests.** In `tests/test_slack.py`: the comment with two IDs ends `the planning sheet>. cc <@U012AB3CD> <@W9ZZZ>`, and the IDs stay out of the target's repr. In `tests/test_cli.py`: `update_chart` posts the tagged comment; `main` reads `" U012AB3CD, W9ZZZ\n"` as two IDs and `""` as none; each of `@Alex`, `U012AB3CD>`, `u012ab3cd` and `U012AB3CD;W1` stops early with the message above. In `tests/test_workflows.py`: the chart step gets each of the four settings.
+- [x] **Step 2: Implement**, run `CHECKS`, commit.
+- [x] **Step 3: Two tests from the review** that pin existing behaviour: `--no-post-to-slack` is accepted and posts nothing, and the workflow's schedule keeps its `timezone` line.
+- [x] **Step 4: README:** how to tag people (find a member ID, set or delete the secret), and the secret in "How it runs".
+
+---
+
 ## Rollout
 
 These steps need the user: they touch Slack, secrets and `main`. Claude never sees the token.
@@ -548,7 +569,7 @@ These steps need the user: they touch Slack, secrets and `main`. Claude never se
   - If it fails with `missing_scope`: add `chat:write` to the manifest (in the app's settings and in the README), reinstall the app, and try again.
   - If the link shows as raw text: tell Claude, who changes `slack_comment` and its test.
 - [ ] **3. Pull request (Claude, with the user's go-ahead to push).** Push `feat/slack-chart-post`, open the PR, and see the shared CI pass.
-- [ ] **4. Secrets and merge (user).** Invite the app to the real channel, set `SLACK_BOT_TOKEN` and `SLACK_CHANNEL_ID` (README step 5) with the real channel's ID, and merge the PR.
+- [ ] **4. Secrets and merge (user).** Invite the app to the real channel, set `SLACK_BOT_TOKEN` and `SLACK_CHANNEL_ID` (README step 5) with the real channel's ID, set `SLACK_MENTION_IDS` to tag people, and merge the PR.
 - [ ] **5. First real post (Claude, with the user's go-ahead).** `gh workflow run update-chart.yml --repo ucgmsim/hpc_gantt_bot -f post_to_slack=true`, then watch the run. It posts to the real channel, and it proves GitHub accepts the workflow file, `timezone` included. If GitHub refuses the file, apply the fallback in Task 3, step 2, through a second PR.
 - [ ] **6. Switch off the old post (user).** Unpublish the Monday workflow in Slack's Workflow Builder, and decide whether to keep the Dropbox share link.
 - [ ] **7. The first scheduled run (Claude, when asked).** After the next Monday, check once that the run started at about 08:53 NZ time and posted.
