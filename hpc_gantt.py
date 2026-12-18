@@ -2,14 +2,16 @@
 
 import contextlib
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -911,6 +913,199 @@ def rclone_upload(
         raise UploadError(
             f"rclone failed: {errors[-1] if errors else f'exit code {result.returncode}'}"
         )
+
+
+# ---------------------------------------------------------------- Slack
+
+SLACK_API = "https://slack.com/api/"
+
+
+class SlackError(Exception):
+    """The chart couldn't be posted to Slack."""
+
+
+@dataclass(frozen=True)
+class SlackTarget:
+    """Where in Slack the chart is posted, and as which app.
+
+    Parameters
+    ----------
+    token : str
+        The Slack app's bot token. It's left out of the repr, so that it can't be printed by accident.
+    channel : str
+        The channel's ID, e.g. ``C0123456789``. The app must be a member of the channel.
+    """
+
+    token: str = field(repr=False)
+    channel: str
+
+
+def slack_comment(sheet_id: str, updated: datetime) -> str:
+    """The message posted with the chart: when it was made, and where to change the plan.
+
+    Parameters
+    ----------
+    sheet_id : str
+        The ID from the sheet's URL.
+    updated : datetime
+        When the chart was made, in NZ time.
+
+    Returns
+    -------
+    str
+        Slack message text such as "HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning
+        sheet.", whose last words link to the sheet.
+    """
+    stamp = f"{updated:%a} {updated.day} {updated:%b}"
+    sheet = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+    return f"HPC usage plan, updated {stamp}. Add or change your runs in <{sheet}|the planning sheet>."
+
+
+def _slack_failure(step: str, reason: str) -> SlackError:
+    """Build the error for a failed step of a Slack post.
+
+    Run logs are public, so the message holds nothing but the step and a short reason: never the token, the
+    channel, an address or the text of a reply.
+
+    Parameters
+    ----------
+    step : str
+        The Slack API method, or "the file upload".
+    reason : str
+        An exception's type, an HTTP status, one of Slack's error codes, or a fixed phrase.
+
+    Returns
+    -------
+    SlackError
+        The error to raise.
+    """
+    return SlackError(f"Posting to Slack failed at {step}: {reason}")
+
+
+def _slack_send(step: str, url: str, **request: Any) -> requests.Response:
+    """POST to Slack once, with no retry, so that nothing can be posted twice.
+
+    Parameters
+    ----------
+    step : str
+        The step's name, for the error message.
+    url : str
+        The address to POST to.
+    **request : Any
+        Passed on to ``requests.post``.
+
+    Returns
+    -------
+    requests.Response
+        The response, whose status is 200.
+
+    Raises
+    ------
+    SlackError
+        If the request fails or the status isn't 200.
+    """
+    try:
+        response = requests.post(url, **request)
+    except requests.RequestException as exc:
+        # Only the error's type is reported, and the error itself is dropped: its message carries the address
+        raise _slack_failure(step, type(exc).__name__) from None
+    if response.status_code != 200:
+        raise _slack_failure(step, f"HTTP {response.status_code}")
+    return response
+
+
+def _slack_api(method: str, token: str, fields: Mapping[str, object]) -> dict[str, Any]:
+    """Call a method of Slack's Web API and return its reply.
+
+    Parameters
+    ----------
+    method : str
+        The method's name, e.g. ``files.getUploadURLExternal``.
+    token : str
+        The Slack app's bot token.
+    fields : Mapping[str, object]
+        The method's arguments, sent as form fields.
+
+    Returns
+    -------
+    dict[str, Any]
+        Slack's reply, in which ``ok`` is true.
+
+    Raises
+    ------
+    SlackError
+        If the call fails, the reply can't be read, or Slack refuses.
+    """
+    response = _slack_send(
+        method,
+        SLACK_API + method,
+        headers={"Authorization": f"Bearer {token}"},
+        data=fields,
+        timeout=30,
+    )
+    try:
+        reply = response.json()
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        raise _slack_failure(method, "unreadable reply")
+    if not reply.get("ok"):
+        error = reply.get("error")
+        is_code = isinstance(error, str) and re.fullmatch(r"[a-z0-9_]+", error)
+        raise _slack_failure(method, error if is_code else "no reason given")
+    return reply
+
+
+def slack_post(png: Path, target: SlackTarget, comment: str) -> None:
+    """Share ``png`` in a Slack channel as an uploaded file, so that Slack shows it as a picture.
+
+    This is Slack's three-step upload: ask for an upload address, send the file there, then share it.
+
+    Parameters
+    ----------
+    png : Path
+        The chart to post.
+    target : SlackTarget
+        The channel to post in, and the bot token to post with.
+    comment : str
+        The message text shown with the chart.
+
+    Raises
+    ------
+    SlackError
+        If any step fails. Nothing is tried twice.
+    """
+    content = png.read_bytes()
+    asked = "files.getUploadURLExternal"
+    ticket = _slack_api(
+        asked,
+        target.token,
+        {
+            "filename": png.name,
+            "length": len(content),
+            "alt_txt": "Gantt chart of the HPC usage plan",
+        },
+    )
+    upload_url, file_id = ticket.get("upload_url"), ticket.get("file_id")
+    if not (isinstance(upload_url, str) and isinstance(file_id, str)):
+        raise _slack_failure(asked, "unreadable reply")
+    # No Authorization header: the bot token never goes to the upload address
+    _slack_send(
+        "the file upload",
+        upload_url,
+        data=content,
+        headers={"Content-Type": "application/octet-stream"},
+        timeout=60,
+    )
+    _slack_api(
+        "files.completeUploadExternal",
+        target.token,
+        {
+            "files": json.dumps([{"id": file_id, "title": "HPC usage plan"}]),
+            "channel_id": target.channel,
+            "initial_comment": comment,
+        },
+    )
 
 
 # ---------------------------------------------------------------- the command
