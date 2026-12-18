@@ -38,7 +38,7 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 
 ## How it works
 
-**The Slack app.** The user creates it from a manifest kept in the README, installs it in the workspace and invites it to the channel *(Claude's call)*. It has a bot user and one permission, `files:write`. Tokens never go through Claude or the repo.
+**The Slack app.** The user creates it from a manifest kept in the README, installs it in the workspace and invites it to the channel *(Claude's call)*. It has a bot user and one permission, `files:write`. Tokens never go through Claude or the repo. The user can install apps in the workspace *(confirmed 2026-12-18)*.
 
 **Secrets.** Two more in the `dropbox` environment: `SLACK_BOT_TOKEN` and `SLACK_CHANNEL_ID`. The environment keeps its name, so the existing secrets and its main-only rule stay as they are *(Claude's call)*.
 
@@ -56,7 +56,7 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 **Failures** *(Claude's call)*: Dropbox and Slack are tried independently. If either fails, the other still happens, and the run fails so that GitHub emails someone.
 
 **The workflow** *(Claude's call)*:
-- **Scheduled runs post.** The schedule moves to about 9am on Mondays, the time of today's Slack post, using GitHub's `timezone: Pacific/Auckland` so it stays at 9am through daylight saving.
+- **Scheduled runs post.** The schedule moves to about 9am on Mondays, the time of today's Slack post. GitHub's schedule takes a `timezone` key beside `cron`, so `timezone: "Pacific/Auckland"` keeps it at 9am through daylight saving *(syntax checked against GitHub's docs, 2026-12-18)*.
 - **The "Run workflow" button gets a "Post to Slack" tick box, unticked by default.** A manual run then refreshes Dropbox quietly, as it does now, unless the box is ticked.
 
 **Afterwards, in Slack** *(the user does this)*: switch off the Monday Workflow Builder workflow once the first post from GitHub looks right.
@@ -71,9 +71,9 @@ The weekly run should post the chart itself, as a picture in the message *(decid
 - The function's shape, timeouts and error wording, following `rclone_upload` and its tests (a fake in place of the network).
 - Tests: the three Slack calls in order, each failure path, the missing-secret check, and the new option.
 - The README: the Slack app's manifest and setup steps, the new secrets, the new option, and the rewritten "share link and Slack workflow" section.
-- Checking the exact `timezone` syntax against GitHub's docs, and that Slack renders the link in the message text.
+- The message's link uses Slack's `<url|text>` form. The laptop trial checks that it renders, and that `files:write` alone is enough to share the file in the channel. Slack's docs list only that permission for both upload calls; if Slack answers `missing_scope`, add `chat:write` to the manifest and reinstall the app.
 
 ## Open
 
 - **The Dropbox share link.** Slack no longer needs it. Whether to keep it for people who bookmark it or remove it in Dropbox is the user's choice.
-- **The Dropbox token** is a separate change. If the new token is an rclone refresh token, it's a secret swap with the README's command and no code changes.
+- **The Dropbox token** is a separate change with no code in it. The new token is the refresh token of an rclone `dropbox` remote on another machine *(the user, 2026-12-18)*. The user sets the `DROPBOX_REFRESH_TOKEN` secret themselves, so the token is never written to a file or shown to Claude, and a manual run then checks it.
