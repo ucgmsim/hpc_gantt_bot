@@ -6,7 +6,7 @@ Draws the team's **HPC usage plan** (a Google Sheet) as a Gantt chart, uploads i
 - **Span:** from two weeks back to about three months ahead.
 - **Problems:** any rows in the sheet it couldn't draw are listed under the chart.
 
-It runs once a week on GitHub Actions (see [How it runs](#how-it-runs)). Each run uploads the chart to `dropbox:/QuakeCoRE/hpc_usage_gantt.png` and posts it in Slack as a picture (see [The Slack post](#the-slack-post)).
+It runs once a week on GitHub Actions (see [How it runs](#how-it-runs)). Each run uploads the chart to `dropbox:/QuakeCoRE/hpc_usage_gantt.png`, and the weekly run also posts it in Slack as a picture (see [The Slack post](#the-slack-post)).
 
 There are two design documents:
 - the chart: [docs/superpowers/specs/2026-10-20-hpc-usage-gantt-design.md](docs/superpowers/specs/2026-10-20-hpc-usage-gantt-design.md);
@@ -49,6 +49,8 @@ read -s SLACK_BOT_TOKEN && export SLACK_BOT_TOKEN
 ```bash
 SHEET_ID=<id> SLACK_CHANNEL_ID=<the test channel's ID> uv run hpc_gantt.py --no-upload --post-to-slack
 ```
+
+When you've finished, run `unset SLACK_BOT_TOKEN`, so the token doesn't stay in that shell.
 
 `--pretend-today-is YYYY-MM-DD` draws the chart as if it were another day.
 
@@ -107,7 +109,7 @@ This was done once. Repeat it to rebuild the app; it needs permission to install
 
 A GitHub Actions workflow, [`.github/workflows/update-chart.yml`](.github/workflows/update-chart.yml), runs the script once a week, on Mondays at about 9am. The schedule is set in NZ time, so it stays at 9am through daylight saving. It can also be run by hand.
 
-- **What a run does:** it draws the chart, uploads it to Dropbox and posts it to Slack. The upload and the post are tried independently, and the run fails if either does.
+- **What the weekly run does:** it draws the chart, uploads it to Dropbox and posts it to Slack. The upload and the post are tried independently, and the run fails if either does.
 - **Runs started by hand** post to Slack only if "Post the chart to Slack as well" is ticked. Otherwise they only refresh the chart in Dropbox.
 - **Secrets:** all four live in the repo's `dropbox` environment, which only `main` can use.
   - `SHEET_ID` is the ID from the sheet's URL. It's a secret so that the sheet's link stays private.
@@ -139,12 +141,12 @@ Then set `DROPBOX_REFRESH_TOKEN` as described under "Replace the Dropbox token" 
 - **Refresh the chart now:** on GitHub, go to Actions → "Update the HPC usage chart" → "Run workflow". Or run `gh workflow run update-chart.yml --repo ucgmsim/hpc_gantt_bot`. Either way needs write access to the repo, and posts nothing to Slack.
 - **Post the chart to Slack now:** tick "Post the chart to Slack as well" before clicking "Run workflow", or add `-f post_to_slack=true` to the command.
 - **Runs and their logs:** the Actions tab, or `gh run list --workflow update-chart.yml --repo ucgmsim/hpc_gantt_bot`.
-- **When a run fails:** GitHub emails whoever last edited the `cron` line. If the failed run was a scheduled one whose Slack post went out, don't use "Re-run jobs": it repeats the whole run and posts a second time. Use "Run workflow" with the box unticked instead.
-- **Slack errors in the log** end with one of Slack's error codes:
+- **When a run fails:** GitHub emails whoever last edited the `cron` line. If the failed run's Slack post went out (a scheduled run, or one started with the box ticked), don't use "Re-run jobs": it repeats the whole run and posts a second time. Use "Run workflow" with the box unticked instead.
+- **Slack errors in the log** name the step that failed and a short reason. The reason is usually one of Slack's error codes:
   - `not_in_channel`: invite the app to the channel (step 3 of [The Slack app](#the-slack-app)).
-  - `channel_not_found`: check `SLACK_CHANNEL_ID`.
+  - `channel_not_found`: check `SLACK_CHANNEL_ID`. If the channel is private, also check that the app has been invited: Slack hides a private channel from an app that isn't in it.
   - `invalid_auth` or `token_revoked`: replace `SLACK_BOT_TOKEN` (steps 2 and 5).
-  - `missing_scope`: add the missing permission to the app's manifest and reinstall the app.
+  - `missing_scope`: the app lacks a permission. The log doesn't say which; the likely one is `chat:write`. Add it under `files:write` in the app's manifest, reinstall the app, and add it to the manifest above.
 - **Replace the Dropbox token** (for example, after it was revoked): on a machine with an rclone `dropbox` remote, run `rclone config reconnect dropbox:` first if that remote's token was revoked too; it opens a browser to sign in again. Then run this, which never shows the token and stops if the remote has no refresh token:
 
   ```bash
