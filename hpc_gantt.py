@@ -1,15 +1,17 @@
-"""Draw the team's HPC usage plan as a Gantt chart and upload it to Dropbox."""
+"""Draw the team's HPC usage plan as a Gantt chart, upload it to Dropbox and post it to Slack."""
 
 import contextlib
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -913,6 +915,210 @@ def rclone_upload(
         )
 
 
+# ---------------------------------------------------------------- Slack
+
+SLACK_API = "https://slack.com/api/"
+
+
+class SlackError(Exception):
+    """The chart couldn't be posted to Slack."""
+
+
+@dataclass(frozen=True)
+class SlackTarget:
+    """Where in Slack the chart is posted, and as which app.
+
+    Parameters
+    ----------
+    token : str
+        The Slack app's bot token. It's left out of the repr, so that it can't be printed by accident.
+    channel : str
+        The channel's ID, e.g. ``C0123456789``. The app must be a member of the channel.
+    mentions : tuple[str, ...], optional
+        The Slack member IDs of the people to tag in the message, e.g. ``U012AB3CD``. They're left out of the repr
+        too.
+    """
+
+    token: str = field(repr=False)
+    channel: str
+    mentions: tuple[str, ...] = field(default=(), repr=False)
+
+
+def slack_comment(
+    sheet_id: str, updated: datetime, mentions: Sequence[str] = ()
+) -> str:
+    """The message posted with the chart: when it was made, where to change the plan, and who to tell.
+
+    Parameters
+    ----------
+    sheet_id : str
+        The ID from the sheet's URL.
+    updated : datetime
+        When the chart was made, in NZ time.
+    mentions : Sequence[str], optional
+        The Slack member IDs of the people to tag, so that Slack notifies them.
+
+    Returns
+    -------
+    str
+        Slack message text such as "HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning
+        sheet. cc @Alex", whose "the planning sheet" links to the sheet. Without mentions it has no "cc".
+    """
+    stamp = f"{updated:%a} {updated.day} {updated:%b}"
+    sheet = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+    comment = f"HPC usage plan, updated {stamp}. Add or change your runs in <{sheet}|the planning sheet>."
+    if mentions:
+        comment += " cc " + " ".join(f"<@{member}>" for member in mentions)
+    return comment
+
+
+def _slack_failure(step: str, reason: str) -> SlackError:
+    """Build the error for a failed step of a Slack post.
+
+    Run logs are public, so the message holds nothing but the step and a short reason: never the token, the
+    channel, an address or the text of a reply.
+
+    Parameters
+    ----------
+    step : str
+        The Slack API method, or "the file upload".
+    reason : str
+        An exception's type, an HTTP status, one of Slack's error codes, or a fixed phrase.
+
+    Returns
+    -------
+    SlackError
+        The error to raise.
+    """
+    return SlackError(f"Posting to Slack failed at {step}: {reason}")
+
+
+def _slack_send(step: str, url: str, **request: Any) -> requests.Response:
+    """POST to Slack once, with no retry, so that nothing can be posted twice.
+
+    Parameters
+    ----------
+    step : str
+        The step's name, for the error message.
+    url : str
+        The address to POST to.
+    **request : Any
+        Passed on to ``requests.post``.
+
+    Returns
+    -------
+    requests.Response
+        The response, whose status is 200.
+
+    Raises
+    ------
+    SlackError
+        If the request fails or the status isn't 200.
+    """
+    try:
+        response = requests.post(url, **request)
+    except requests.RequestException as exc:
+        # Only the error's type is reported, and the error itself is dropped: its message carries the address
+        raise _slack_failure(step, type(exc).__name__) from None
+    if response.status_code != 200:
+        raise _slack_failure(step, f"HTTP {response.status_code}")
+    return response
+
+
+def _slack_api(method: str, token: str, fields: Mapping[str, object]) -> dict[str, Any]:
+    """Call a method of Slack's Web API and return its reply.
+
+    Parameters
+    ----------
+    method : str
+        The method's name, e.g. ``files.getUploadURLExternal``.
+    token : str
+        The Slack app's bot token.
+    fields : Mapping[str, object]
+        The method's arguments, sent as form fields.
+
+    Returns
+    -------
+    dict[str, Any]
+        Slack's reply, in which ``ok`` is true.
+
+    Raises
+    ------
+    SlackError
+        If the call fails, the reply can't be read, or Slack refuses.
+    """
+    response = _slack_send(
+        method,
+        SLACK_API + method,
+        headers={"Authorization": f"Bearer {token}"},
+        data=fields,
+        timeout=30,
+    )
+    try:
+        reply = response.json()
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        raise _slack_failure(method, "unreadable reply")
+    if not reply.get("ok"):
+        error = reply.get("error")
+        is_code = isinstance(error, str) and re.fullmatch(r"[a-z0-9_]+", error)
+        raise _slack_failure(method, error if is_code else "no reason given")
+    return reply
+
+
+def slack_post(png: Path, target: SlackTarget, comment: str) -> None:
+    """Share ``png`` in a Slack channel as an uploaded file, so that Slack shows it as a picture.
+
+    This is Slack's three-step upload: ask for an upload address, send the file there, then share it.
+
+    Parameters
+    ----------
+    png : Path
+        The chart to post.
+    target : SlackTarget
+        The channel to post in, and the bot token to post with.
+    comment : str
+        The message text shown with the chart.
+
+    Raises
+    ------
+    SlackError
+        If any step fails. Nothing is tried twice.
+    """
+    content = png.read_bytes()
+    asked = "files.getUploadURLExternal"
+    ticket = _slack_api(
+        asked,
+        target.token,
+        {
+            "filename": png.name,
+            "length": len(content),
+            "alt_txt": "Gantt chart of the HPC usage plan",
+        },
+    )
+    upload_url, file_id = ticket.get("upload_url"), ticket.get("file_id")
+    if not (isinstance(upload_url, str) and isinstance(file_id, str)):
+        raise _slack_failure(asked, "unreadable reply")
+    # No Authorization header: the bot token never goes to the upload address
+    _slack_send(
+        "the file upload",
+        upload_url,
+        data=content,
+        headers={"Content-Type": "application/octet-stream"},
+        timeout=60,
+    )
+    _slack_api(
+        "files.completeUploadExternal",
+        target.token,
+        {
+            "files": json.dumps([{"id": file_id, "title": "HPC usage plan"}]),
+            "channel_id": target.channel,
+            "initial_comment": comment,
+        },
+    )
+
+
 # ---------------------------------------------------------------- the command
 
 DESTINATION = "dropbox:/QuakeCoRE/hpc_usage_gantt.png"
@@ -925,8 +1131,11 @@ def update_chart(
     now: datetime,
     upload_to: str | None,
     output: Path | None,
+    slack: SlackTarget | None = None,
 ) -> int:
-    """Download the sheet, draw the chart and, unless ``upload_to`` is None, upload it.
+    """Download the sheet and draw the chart, then upload it to Dropbox and post it to Slack, as asked.
+
+    Dropbox and Slack are tried independently: if one fails, the other still happens.
 
     Parameters
     ----------
@@ -937,14 +1146,16 @@ def update_chart(
     now : datetime
         When the chart is made, shown in the subtitle.
     upload_to : str or None
-        The rclone path to upload to, or None to only draw the chart.
+        The rclone path to upload to, or None to skip the upload.
     output : Path or None
         Where to write the PNG. None means ``hpc_usage_gantt.png`` when only drawing, otherwise a temporary file.
+    slack : SlackTarget or None, optional
+        Where in Slack to post the chart, or None to skip the post.
 
     Returns
     -------
     int
-        The exit code: 0 on success, 1 if the sheet couldn't be read or the upload failed.
+        The exit code: 0 on success, 1 if the sheet couldn't be read, or the upload or the post failed.
     """
     try:
         tabs = read_workbook(download_workbook(sheet_id))
@@ -960,42 +1171,60 @@ def update_chart(
             file=sys.stderr,
         )
     layout = layout_chart(schedule, today)
-    if upload_to is None:
+    if upload_to is None and slack is None:
         path = output or DEFAULT_OUTPUT
         draw_chart(layout, now, path)
         print(f"Wrote {path}")
         return 0
+    failed = False
     with tempfile.TemporaryDirectory() as scratch:
         path = output or Path(scratch) / DEFAULT_OUTPUT.name
         draw_chart(layout, now, path)
-        try:
-            rclone_upload(path, upload_to)
-        except UploadError as error:
-            print(error, file=sys.stderr)
-            return 1
-    print(f"Uploaded to {upload_to}")
-    return 0
+        if upload_to is not None:
+            try:
+                rclone_upload(path, upload_to)
+            except UploadError as error:
+                print(error, file=sys.stderr)
+                failed = True
+            else:
+                print(f"Uploaded to {upload_to}")
+        if slack is not None:
+            try:
+                slack_post(path, slack, slack_comment(sheet_id, now, slack.mentions))
+            except SlackError as error:
+                print(error, file=sys.stderr)
+                failed = True
+            else:
+                print("Posted the chart to Slack")
+    return 1 if failed else 0
 
 
-app = App(help="Draw the HPC usage plan as a Gantt chart and upload it to Dropbox.")
+app = App(
+    help="Draw the HPC usage plan as a Gantt chart, upload it to Dropbox and post it to Slack."
+)
 
 
 @app.default
 def main(
     *,
     upload: bool = True,
+    post_to_slack: bool = False,
     output: Path | None = None,
     upload_to: str = DESTINATION,
     pretend_today_is: date | None = None,
 ) -> int:
-    """Draw the chart from the sheet whose ID is in $SHEET_ID, and upload it.
+    """Draw the chart from the sheet whose ID is in $SHEET_ID, upload it to Dropbox and, if asked, post it to Slack.
 
     Parameters
     ----------
     upload : bool, default True
-        Upload the chart. With --no-upload it is only drawn, into --output.
+        Upload the chart to Dropbox. --no-upload skips that.
+    post_to_slack : bool, default False
+        Also post the chart to the Slack channel whose ID is in $SLACK_CHANNEL_ID, with the bot token in
+        $SLACK_BOT_TOKEN. The message tags the people whose Slack member IDs are in $SLACK_MENTION_IDS, if any.
     output : Path or None, optional
-        Where to write the PNG. Default: hpc_usage_gantt.png with --no-upload, otherwise a temporary file.
+        Where to write the PNG. Default: hpc_usage_gantt.png if it is neither uploaded nor posted, otherwise a
+        temporary file.
     upload_to : str, default DESTINATION
         The rclone destination to upload to.
     pretend_today_is : date or None, optional
@@ -1010,9 +1239,36 @@ def main(
     if not sheet_id:
         print("SHEET_ID isn't set", file=sys.stderr)
         return 1
+    slack = None
+    if post_to_slack:
+        settings = []
+        for name in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID"):
+            # Stripped, because a pasted secret easily ends in a newline
+            value = os.environ.get(name, "").strip()
+            if not value:
+                print(f"{name} isn't set", file=sys.stderr)
+                return 1
+            if not value.isascii():
+                # Such a token can't be sent as an HTTP header: it would crash with a traceback in the public log
+                print(f"{name} has a non-ASCII character in it", file=sys.stderr)
+                return 1
+            settings.append(value)
+        # Optional: who to tag. On GitHub a secret that isn't set arrives as an empty string.
+        listed = os.environ.get("SLACK_MENTION_IDS", "")
+        mentions = tuple(listed.replace(",", " ").split())
+        if not all(re.fullmatch(r"[UW][A-Z0-9]+", member) for member in mentions):
+            # The value isn't repeated: run logs are public
+            print(
+                "SLACK_MENTION_IDS must hold Slack member IDs, like U012AB3CD",
+                file=sys.stderr,
+            )
+            return 1
+        slack = SlackTarget(*settings, mentions)
     now = datetime.now(NZ)
     today = pretend_today_is or now.date()
-    return update_chart(sheet_id, today, now, upload_to if upload else None, output)
+    return update_chart(
+        sheet_id, today, now, upload_to if upload else None, output, slack
+    )
 
 
 if __name__ == "__main__":

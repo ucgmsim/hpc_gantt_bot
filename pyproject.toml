@@ -1,7 +1,7 @@
 [project]
 name = "hpc-gantt-bot"
 version = "0.1.0"
-description = "Draws the team's HPC usage plan as a Gantt chart and uploads it to Dropbox"
+description = "Draws the team's HPC usage plan as a Gantt chart, uploads it to Dropbox and posts it to Slack"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

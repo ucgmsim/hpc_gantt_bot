@@ -4,6 +4,8 @@
 
 **Updated 2026-10-22** *(decided)*: the bot now runs once a week on GitHub Actions, in the public repo `ucgmsim/hpc_gantt_bot`, instead of hourly on mantle. See "On GitHub Actions".
 
+**Updated 2026-12-18** *(decided)*: the bot now posts the chart to Slack itself, so the non-goal "any Slack integration in the code" and the "Outside the code" paragraph no longer hold. See [the Slack design](2026-12-18-slack-chart-post-design.md).
+
 **Tags:**
 - *(decided)*: the user decided it.
 - *(approved)*: Claude proposed it and the user approved it.
