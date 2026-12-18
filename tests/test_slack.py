@@ -146,3 +146,12 @@ def test_comment_gives_the_date_and_links_the_sheet():
 
 def test_the_token_stays_out_of_the_targets_repr():
     assert "xoxb" not in repr(TARGET)
+
+
+def test_comment_ends_with_a_tag_for_each_person():
+    tagged = slack_comment("abc", NOW, ("U012AB3CD", "W9ZZZ"))
+    assert tagged == slack_comment("abc", NOW) + " cc <@U012AB3CD> <@W9ZZZ>"
+
+
+def test_the_people_tagged_stay_out_of_the_targets_repr():
+    assert "U012AB3CD" not in repr(SlackTarget("xoxb-SECRET", "C0TEST", ("U012AB3CD",)))

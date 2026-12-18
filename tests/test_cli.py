@@ -227,6 +227,7 @@ def seen(monkeypatch: pytest.MonkeyPatch):
         ),
     )
     monkeypatch.setenv("SHEET_ID", "abc")
+    monkeypatch.delenv("SLACK_MENTION_IDS", raising=False)
     return targets
 
 
@@ -281,3 +282,82 @@ def test_post_to_slack_stops_early_on_a_mangled_setting(
         hpc_gantt.app(["--post-to-slack"])
     assert exit_info.value.code == 1 and seen == []
     assert capsys.readouterr().err == f"{name} has a non-ASCII character in it\n"
+
+
+def test_slack_post_tags_the_people_named(uploads: list[str], posts: list[tuple]):
+    target = SlackTarget("xoxb-SECRET", "C0TEST", ("U012AB3CD",))
+    assert update_chart("ID", NOW.date(), NOW, None, None, target) == 0
+    assert posts == [(target, slack_comment("ID", NOW) + " cc <@U012AB3CD>")]
+
+
+@pytest.mark.parametrize(
+    "setting, mentions",
+    [
+        (" U012AB3CD, W9ZZZ\n", ("U012AB3CD", "W9ZZZ")),
+        ("U012AB3CD W9ZZZ", ("U012AB3CD", "W9ZZZ")),
+        ("", ()),
+        (" \n", ()),
+    ],
+)
+def test_post_to_slack_reads_who_to_tag(
+    seen: list, monkeypatch: pytest.MonkeyPatch, setting: str, mentions: tuple[str, ...]
+):
+    # On GitHub a secret that isn't set arrives as an empty string: nobody is tagged
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
+    monkeypatch.setenv("SLACK_MENTION_IDS", setting)
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--post-to-slack"])
+    assert exit_info.value.code == 0
+    assert seen == [SlackTarget("xoxb-1", "C0TEST", mentions)]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "@Alex",
+        "U012AB3CD>",
+        "u012ab3cd",
+        "U012ab3cd",
+        "U012AB3CD;W1",
+        "U012AB3CD,,\u00e9",
+        "U1|x",
+        "<!channel>",
+    ],
+)
+def test_post_to_slack_stops_early_on_something_that_isnt_a_member_id(
+    seen: list,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    setting: str,
+):
+    # The message never repeats the setting: run logs are public
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
+    monkeypatch.setenv("SLACK_MENTION_IDS", setting)
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--post-to-slack"])
+    assert exit_info.value.code == 1 and seen == []
+    assert (
+        capsys.readouterr().err
+        == "SLACK_MENTION_IDS must hold Slack member IDs, like U012AB3CD\n"
+    )
+
+
+def test_no_post_to_slack_posts_nothing(seen: list, monkeypatch: pytest.MonkeyPatch):
+    # The workflow passes this option on every run started by hand without the box ticked
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-1")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--no-post-to-slack"])
+    assert exit_info.value.code == 0 and seen == [None]
+
+
+def test_a_run_that_doesnt_post_ignores_who_to_tag(
+    seen: list, monkeypatch: pytest.MonkeyPatch
+):
+    # Only a run that posts reads the setting, so a mistake in it can't stop a plain refresh of the chart
+    monkeypatch.setenv("SLACK_MENTION_IDS", "@Alex")
+    with pytest.raises(SystemExit) as exit_info:
+        hpc_gantt.app(["--no-post-to-slack"])
+    assert exit_info.value.code == 0 and seen == [None]

@@ -934,14 +934,20 @@ class SlackTarget:
         The Slack app's bot token. It's left out of the repr, so that it can't be printed by accident.
     channel : str
         The channel's ID, e.g. ``C0123456789``. The app must be a member of the channel.
+    mentions : tuple[str, ...], optional
+        The Slack member IDs of the people to tag in the message, e.g. ``U012AB3CD``. They're left out of the repr
+        too.
     """
 
     token: str = field(repr=False)
     channel: str
+    mentions: tuple[str, ...] = field(default=(), repr=False)
 
 
-def slack_comment(sheet_id: str, updated: datetime) -> str:
-    """The message posted with the chart: when it was made, and where to change the plan.
+def slack_comment(
+    sheet_id: str, updated: datetime, mentions: Sequence[str] = ()
+) -> str:
+    """The message posted with the chart: when it was made, where to change the plan, and who to tell.
 
     Parameters
     ----------
@@ -949,16 +955,21 @@ def slack_comment(sheet_id: str, updated: datetime) -> str:
         The ID from the sheet's URL.
     updated : datetime
         When the chart was made, in NZ time.
+    mentions : Sequence[str], optional
+        The Slack member IDs of the people to tag, so that Slack notifies them.
 
     Returns
     -------
     str
         Slack message text such as "HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning
-        sheet.", whose last words link to the sheet.
+        sheet. cc @Alex", whose "the planning sheet" links to the sheet. Without mentions it has no "cc".
     """
     stamp = f"{updated:%a} {updated.day} {updated:%b}"
     sheet = f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
-    return f"HPC usage plan, updated {stamp}. Add or change your runs in <{sheet}|the planning sheet>."
+    comment = f"HPC usage plan, updated {stamp}. Add or change your runs in <{sheet}|the planning sheet>."
+    if mentions:
+        comment += " cc " + " ".join(f"<@{member}>" for member in mentions)
+    return comment
 
 
 def _slack_failure(step: str, reason: str) -> SlackError:
@@ -1179,7 +1190,7 @@ def update_chart(
                 print(f"Uploaded to {upload_to}")
         if slack is not None:
             try:
-                slack_post(path, slack, slack_comment(sheet_id, now))
+                slack_post(path, slack, slack_comment(sheet_id, now, slack.mentions))
             except SlackError as error:
                 print(error, file=sys.stderr)
                 failed = True
@@ -1210,7 +1221,7 @@ def main(
         Upload the chart to Dropbox. --no-upload skips that.
     post_to_slack : bool, default False
         Also post the chart to the Slack channel whose ID is in $SLACK_CHANNEL_ID, with the bot token in
-        $SLACK_BOT_TOKEN.
+        $SLACK_BOT_TOKEN. The message tags the people whose Slack member IDs are in $SLACK_MENTION_IDS, if any.
     output : Path or None, optional
         Where to write the PNG. Default: hpc_usage_gantt.png if it is neither uploaded nor posted, otherwise a
         temporary file.
@@ -1242,7 +1253,17 @@ def main(
                 print(f"{name} has a non-ASCII character in it", file=sys.stderr)
                 return 1
             settings.append(value)
-        slack = SlackTarget(*settings)
+        # Optional: who to tag. On GitHub a secret that isn't set arrives as an empty string.
+        listed = os.environ.get("SLACK_MENTION_IDS", "")
+        mentions = tuple(listed.replace(",", " ").split())
+        if not all(re.fullmatch(r"[UW][A-Z0-9]+", member) for member in mentions):
+            # The value isn't repeated: run logs are public
+            print(
+                "SLACK_MENTION_IDS must hold Slack member IDs, like U012AB3CD",
+                file=sys.stderr,
+            )
+            return 1
+        slack = SlackTarget(*settings, mentions)
     now = datetime.now(NZ)
     today = pretend_today_is or now.date()
     return update_chart(

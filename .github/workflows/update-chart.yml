@@ -40,6 +40,8 @@ jobs:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+          # Optional: the Slack member IDs of the people to tag in the post
+          SLACK_MENTION_IDS: ${{ secrets.SLACK_MENTION_IDS }}
           RCLONE_CONFIG_DROPBOX_TYPE: dropbox
           # Only the long-lived refresh token is stored. The past expiry makes rclone fetch a fresh access token.
           RCLONE_CONFIG_DROPBOX_TOKEN: '{"refresh_token":"${{ secrets.DROPBOX_REFRESH_TOKEN }}","expiry":"2000-01-01T00:00:00Z"}'

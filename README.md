@@ -50,7 +50,7 @@ read -s SLACK_BOT_TOKEN && export SLACK_BOT_TOKEN
 SHEET_ID=<id> SLACK_CHANNEL_ID=<the test channel's ID> uv run hpc_gantt.py --no-upload --post-to-slack
 ```
 
-When you've finished, run `unset SLACK_BOT_TOKEN`, so the token doesn't stay in that shell.
+To try a tag as well, add `SLACK_MENTION_IDS=<your own member ID>` before `uv run`. When you've finished, run `unset SLACK_BOT_TOKEN`, so the token doesn't stay in that shell.
 
 `--pretend-today-is YYYY-MM-DD` draws the chart as if it were another day.
 
@@ -69,6 +69,8 @@ Every scheduled run posts the chart in the team's channel as an uploaded file, s
 > HPC usage plan, updated Mon 21 Dec. Add or change your runs in the planning sheet.
 
 "The planning sheet" links to the sheet. The post comes from a small Slack app, "HPC Gantt Bot", whose only permission is to upload files.
+
+The message can also tag people, so that Slack notifies them of each post. It then ends with "cc" and their names (see [Tagging people](#tagging-people)).
 
 The chart is also at `dropbox:/QuakeCoRE/hpc_usage_gantt.png`, which each run replaces in place. `rclone link dropbox:/QuakeCoRE/hpc_usage_gantt.png` makes a share link that lets anyone with the link view it.
 
@@ -105,17 +107,38 @@ This was done once. Repeat it to rebuild the app; it needs permission to install
    gh secret set SLACK_CHANNEL_ID --env dropbox --repo ucgmsim/hpc_gantt_bot
    ```
 
+### Tagging people
+
+The optional secret `SLACK_MENTION_IDS` holds the Slack member IDs of the people to tag. It's a secret because this repo and its run logs are public.
+
+- **Find a member ID:** in Slack, open the person's profile, click the three-dot menu and choose "Copy member ID". It looks like `U012AB3CD`.
+- **Set who is tagged:** run this and paste the ID when it prompts. For several people, separate their IDs with commas or spaces.
+
+  ```bash
+  gh secret set SLACK_MENTION_IDS --env dropbox --repo ucgmsim/hpc_gantt_bot
+  ```
+
+- **Tag nobody:** delete the secret.
+
+  ```bash
+  gh secret delete SLACK_MENTION_IDS --env dropbox --repo ucgmsim/hpc_gantt_bot
+  ```
+
+- **Notifications:** Slack notifies a tagged person only if they are in the channel.
+- **Mistakes:** if the secret holds anything that isn't shaped like a member ID, a run that posts stops before it uploads or posts anything, and its log says so. A run started by hand without the box ticked doesn't read the secret. So after changing it, check it with a run that has the box ticked.
+
 ## How it runs
 
 A GitHub Actions workflow, [`.github/workflows/update-chart.yml`](.github/workflows/update-chart.yml), runs the script once a week, on Mondays at about 9am. The schedule is set in NZ time, so it stays at 9am through daylight saving. It can also be run by hand.
 
 - **What the weekly run does:** it draws the chart, uploads it to Dropbox and posts it to Slack. The upload and the post are tried independently, and the run fails if either does.
 - **Runs started by hand** post to Slack only if "Post the chart to Slack as well" is ticked. Otherwise they only refresh the chart in Dropbox.
-- **Secrets:** all four live in the repo's `dropbox` environment, which only `main` can use.
+- **Secrets:** all of them live in the repo's `dropbox` environment, which only `main` can use.
   - `SHEET_ID` is the ID from the sheet's URL. It's a secret so that the sheet's link stays private.
   - `DROPBOX_REFRESH_TOKEN` is the refresh token of an rclone `dropbox` remote. It gives full access to everything in that Dropbox account.
   - `SLACK_BOT_TOKEN` is the Slack app's bot token. It can upload files as the app and nothing else.
   - `SLACK_CHANNEL_ID` is the ID of the channel the chart is posted in.
+  - `SLACK_MENTION_IDS` is optional: the member IDs of the people to tag in each post.
 - **Public log:** this repo is public, and so is the log of every run. That's why the script logs only how many problems it found in the sheet (the chart lists them), only the type of a download error, and only the step and a short reason when a Slack post fails. It also drops matplotlib's warnings about characters the font lacks.
 - **Keep-alive:** GitHub switches off a public repo's schedules after 60 days without a commit, so each scheduled run also switches the workflow back on.
 
